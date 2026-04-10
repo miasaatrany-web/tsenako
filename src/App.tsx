@@ -7,12 +7,12 @@ import { auth, db } from './firebase';
 import { UserProfile, Product, Order } from './types';
 import { Toaster, toast } from 'sonner';
 import { ShoppingCart, User as UserIcon, LogOut, Package, Home, Search, Plus, Trash2, ChevronRight, Menu, X, ExternalLink, Eye, EyeOff, Mail, Lock, UserPlus, Sparkles } from 'lucide-react';
-import { GoogleGenAI, Type } from "@google/genai";
+import { GoogleGenerativeAI, SchemaType } from "@google/generative-ai";
 import { motion, AnimatePresence } from 'motion/react';
 import { cn } from './lib/utils';
 
 // Initialize Gemini lazily to avoid crash if process is undefined at module load
-let genAIInstance: GoogleGenAI | null = null;
+let genAIInstance: GoogleGenerativeAI | null = null;
 const getGenAI = () => {
   if (!genAIInstance) {
     // Try process.env (AI Studio standard) or import.meta.env (Vite/Vercel standard)
@@ -22,7 +22,7 @@ const getGenAI = () => {
     if (!apiKey) {
       throw new Error("La clé API Gemini n'est pas configurée. Veuillez l'ajouter dans les variables d'environnement (GEMINI_API_KEY ou VITE_GEMINI_API_KEY).");
     }
-    genAIInstance = new GoogleGenAI({ apiKey });
+    genAIInstance = new GoogleGenerativeAI(apiKey);
   }
   return genAIInstance;
 };
@@ -1077,13 +1077,32 @@ const AddProductForm = ({ onSuccess, product }: { onSuccess: () => void, product
 
     setAiLoading(true);
     try {
-      const ai = getGenAI();
       const input = aiInput || form.sourceUrl;
       const isUrl = input.startsWith('http');
 
-      const response = await ai.models.generateContent({
-        model: "gemini-3.1-pro-preview",
-        contents: `Tu es un expert en e-commerce. Analyse les données suivantes et extrait les informations du produit en JSON.
+      const model = getGenAI().getGenerativeModel({ 
+        model: "gemini-2.0-flash",
+        generationConfig: {
+          responseMimeType: "application/json",
+          responseSchema: {
+            type: SchemaType.OBJECT,
+            properties: {
+              name: { type: SchemaType.STRING },
+              description: { type: SchemaType.STRING },
+              category: { type: SchemaType.STRING },
+              purchasePrice: { type: SchemaType.NUMBER }
+            },
+            required: ["name", "description", "category"]
+          }
+        },
+        tools: [{ googleSearch: {} }] as any
+      });
+
+      const response = await model.generateContent({
+        contents: [{
+          role: 'user',
+          parts: [{
+            text: `Tu es un expert en e-commerce. Analyse les données suivantes et extrait les informations du produit en JSON.
         
         ${isUrl ? `IMPORTANT: L'entrée est une URL (${input}). Utilise ton outil de recherche Google Search pour trouver les détails réels de ce produit sur le site marchand (nom, prix, description, catégorie).` : `Entrée: ${input}`}
         
@@ -1096,30 +1115,13 @@ const AddProductForm = ({ onSuccess, product }: { onSuccess: () => void, product
         - "🚗 Accessoires Auto"
         - "📦 Autre"
 
-        Format JSON:
-        {
-          "name": "Nom précis",
-          "description": "Description attractive",
-          "category": "La catégorie exacte parmi la liste",
-          "purchasePrice": 0 (le prix en nombre si trouvé, sinon 0)
-        }`,
-        config: {
-          tools: [{ googleSearch: {} }],
-          responseMimeType: "application/json",
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              name: { type: Type.STRING },
-              description: { type: Type.STRING },
-              category: { type: Type.STRING },
-              purchasePrice: { type: Type.NUMBER }
-            },
-            required: ["name", "description", "category"]
-          }
-        }
+        Format JSON attendu.`
+          }]
+        }]
       });
 
-      const data = JSON.parse(response.text);
+
+      const data = JSON.parse(response.response.text());
       setForm(prev => ({
         ...prev,
         name: data.name || prev.name,
