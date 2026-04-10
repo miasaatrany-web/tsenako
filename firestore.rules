@@ -1,0 +1,108 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // ===============================================================
+    // Assumed Data Model
+    // ===============================================================
+    //
+    // Collection: users
+    // Document ID: {userId}
+    // Fields:
+    //   - uid: string (required)
+    //   - email: string (required)
+    //   - displayName: string
+    //   - role: string (required, 'admin' or 'user')
+    //   - createdAt: timestamp
+    //
+    // Collection: products
+    // Document ID: {productId}
+    // Fields:
+    //   - name: string (required)
+    //   - description: string
+    //   - imageUrl: string
+    //   - purchasePrice: number (required)
+    //   - fees: number (required)
+    //   - margin: number (required)
+    //   - finalPrice: number (required)
+    //   - category: string
+    //   - createdAt: timestamp
+    //
+    // Collection: orders
+    // Document ID: {orderId}
+    // Fields:
+    //   - customerUid: string
+    //   - customerName: string (required)
+    //   - customerPhone: string (required)
+    //   - customerAddress: string (required)
+    //   - items: list (required)
+    //   - totalAmount: number (required)
+    //   - status: string (required, 'en attente', 'commandé en Chine', 'en livraison', 'livré')
+    //   - createdAt: timestamp
+    //
+    // ===============================================================
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isAdmin() {
+      return isAuthenticated() &&
+        (get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin' ||
+         (request.auth.token.email == "miasaatrany@gmail.com" && request.auth.token.email_verified == true));
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function isValidUser(data) {
+      return data.keys().hasAll(['uid', 'email', 'role']) &&
+             data.uid is string &&
+             data.email is string &&
+             data.role in ['admin', 'user'];
+    }
+
+    function isValidProduct(data) {
+      return data.keys().hasAll(['name', 'purchasePrice', 'fees', 'margin', 'finalPrice']) &&
+             data.name is string && data.name.size() < 200 &&
+             data.purchasePrice is number &&
+             data.fees is number &&
+             data.margin is number &&
+             data.finalPrice is number;
+    }
+
+    function isValidOrder(data) {
+      return data.keys().hasAll(['customerName', 'customerPhone', 'customerAddress', 'items', 'totalAmount', 'status']) &&
+             data.customerName is string && data.customerName.size() < 100 &&
+             data.customerPhone is string && data.customerPhone.size() < 20 &&
+             data.customerAddress is string && data.customerAddress.size() < 500 &&
+             data.items is list &&
+             data.totalAmount is number &&
+             data.status in ['en attente', 'commandé en Chine', 'en livraison', 'livré'];
+    }
+
+    // ===============================================================
+    // Rules
+    // ===============================================================
+
+    match /users/{userId} {
+      allow read: if isAuthenticated();
+      allow create: if isAuthenticated() && isOwner(userId) && isValidUser(request.resource.data);
+      allow update: if isAuthenticated() && (isOwner(userId) || isAdmin()) && isValidUser(request.resource.data);
+    }
+
+    match /products/{productId} {
+      allow read: if true; // Public catalog
+      allow write: if isAdmin() && isValidProduct(request.resource.data);
+    }
+
+    match /orders/{orderId} {
+      allow read: if isAuthenticated() && (request.auth.uid == resource.data.customerUid || isAdmin());
+      allow create: if true; // Allow guest orders or authenticated orders
+      allow update, delete: if isAdmin();
+    }
+  }
+}
