@@ -3,6 +3,7 @@ export interface Product {
   name: string;
   description: string;
   imageUrl: string;
+  images?: string[]; // Multiple images support
   sourceUrl?: string;
   purchasePrice: number;
   fees: number;
@@ -28,7 +29,8 @@ export interface Order {
   customerAddress: string;
   items: OrderItem[];
   totalAmount: number;
-  status: 'en attente' | 'commandé en Chine' | 'en livraison' | 'livré';
+  status: 'en attente de paiement' | 'paiement à vérifier' | 'paiement rejeté' | 'en attente' | 'commandé en Chine' | 'en livraison' | 'livré';
+  paymentProof?: string; // Optional: can be a transaction ID or note
   createdAt: any;
 }
 

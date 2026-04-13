@@ -7,22 +7,20 @@ import { auth, db } from './firebase';
 import { UserProfile, Product, Order } from './types';
 import { Toaster, toast } from 'sonner';
 import { ShoppingCart, User as UserIcon, LogOut, Package, Home, Search, Plus, Trash2, ChevronRight, Menu, X, ExternalLink, Eye, EyeOff, Mail, Lock, UserPlus, Sparkles } from 'lucide-react';
-import { GoogleGenerativeAI, SchemaType } from "@google/generative-ai";
+import { GoogleGenAI, Type } from "@google/genai";
 import { motion, AnimatePresence } from 'motion/react';
 import { cn } from './lib/utils';
 
 // Initialize Gemini lazily to avoid crash if process is undefined at module load
-let genAIInstance: GoogleGenerativeAI | null = null;
+let genAIInstance: GoogleGenAI | null = null;
 const getGenAI = () => {
   if (!genAIInstance) {
-    // Try process.env (AI Studio standard) or import.meta.env (Vite/Vercel standard)
-    const apiKey = (typeof process !== 'undefined' && process.env?.GEMINI_API_KEY) 
-      || import.meta.env.VITE_GEMINI_API_KEY;
+    const apiKey = process.env.GEMINI_API_KEY;
       
     if (!apiKey) {
-      throw new Error("La clé API Gemini n'est pas configurée. Veuillez l'ajouter dans les variables d'environnement (GEMINI_API_KEY ou VITE_GEMINI_API_KEY).");
+      throw new Error("La clé API Gemini n'est pas configurée. Veuillez l'ajouter dans les variables d'environnement (GEMINI_API_KEY).");
     }
-    genAIInstance = new GoogleGenerativeAI(apiKey);
+    genAIInstance = new GoogleGenAI({ apiKey });
   }
   return genAIInstance;
 };
@@ -369,6 +367,11 @@ const ProductCard: React.FC<ProductCardProps> = ({ product }) => {
           className="w-full h-full object-cover group-hover:scale-110 transition-transform duration-500"
           referrerPolicy="no-referrer"
         />
+        {product.images && product.images.length > 0 && (
+          <div className="absolute top-3 right-3 bg-white/90 backdrop-blur-sm p-1.5 rounded-lg shadow-sm border border-gray-100">
+            <Plus size={14} className="text-violet-600" />
+          </div>
+        )}
         <div className="absolute top-3 left-3 flex flex-col gap-1">
           <span className="bg-white/90 backdrop-blur-sm text-gray-900 px-3 py-1 rounded-full text-[10px] font-black uppercase tracking-wider shadow-sm border border-gray-100">
             {product.category}
@@ -657,23 +660,50 @@ const ProductDetail = () => {
   const [product, setProduct] = useState<Product | null>(null);
   const { addToCart } = useContext(CartContext);
   const navigate = useNavigate();
+  const [activeImage, setActiveImage] = useState<string>('');
 
   useEffect(() => {
     if (id) {
       getDoc(doc(db, 'products', id)).then(snap => {
-        if (snap.exists()) setProduct({ id: snap.id, ...snap.data() } as Product);
+        if (snap.exists()) {
+          const data = { id: snap.id, ...snap.data() } as Product;
+          setProduct(data);
+          setActiveImage(data.imageUrl);
+        }
       });
     }
   }, [id]);
 
   if (!product) return <div className="p-20 text-center">Chargement...</div>;
 
+  const allImages = [product.imageUrl, ...(product.images || [])];
+
   return (
     <div className="max-w-7xl mx-auto px-4 py-12">
       <div className="grid md:grid-cols-2 gap-12 items-start">
-        <motion.div initial={{ opacity: 0, x: -20 }} animate={{ opacity: 1, x: 0 }} className="rounded-3xl overflow-hidden shadow-2xl bg-white">
-          <img src={product.imageUrl} alt={product.name} className="w-full aspect-square object-cover" referrerPolicy="no-referrer" />
-        </motion.div>
+        <div className="space-y-4">
+          <motion.div initial={{ opacity: 0, x: -20 }} animate={{ opacity: 1, x: 0 }} className="rounded-3xl overflow-hidden shadow-2xl bg-white aspect-square">
+            <img src={activeImage} alt={product.name} className="w-full h-full object-cover" referrerPolicy="no-referrer" />
+          </motion.div>
+          
+          {allImages.length > 1 && (
+            <div className="flex gap-3 overflow-x-auto pb-2 scrollbar-hide">
+              {allImages.map((img, idx) => (
+                <button
+                  key={idx}
+                  onClick={() => setActiveImage(img)}
+                  className={cn(
+                    "w-20 h-20 rounded-xl overflow-hidden border-2 transition-all flex-shrink-0",
+                    activeImage === img ? "border-violet-600 shadow-md scale-105" : "border-transparent opacity-60 hover:opacity-100"
+                  )}
+                >
+                  <img src={img} className="w-full h-full object-cover" alt="" referrerPolicy="no-referrer" />
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+
         <motion.div initial={{ opacity: 0, x: 20 }} animate={{ opacity: 1, x: 0 }} className="space-y-8">
           <div>
             <span className="bg-violet-100 text-violet-700 px-4 py-1.5 rounded-full text-sm font-bold uppercase tracking-wider">
@@ -772,12 +802,16 @@ const CheckoutView = () => {
   const { user } = useContext(AuthContext);
   const navigate = useNavigate();
   const [loading, setLoading] = useState(false);
-  const [form, setForm] = useState({ name: user?.displayName || '', phone: '', address: '' });
+  const [step, setStep] = useState<'info' | 'payment'>('info');
+  const [form, setForm] = useState({ name: user?.displayName || '', phone: '', address: '', paymentProof: '' });
 
-  const handleSubmit = async (e: React.FormEvent) => {
+  const handleNextStep = (e: React.FormEvent) => {
     e.preventDefault();
     if (!form.name || !form.phone || !form.address) return toast.error("Veuillez remplir tous les champs");
-    
+    setStep('payment');
+  };
+
+  const handleSubmit = async () => {
     setLoading(true);
     try {
       const orderRef = doc(collection(db, 'orders'));
@@ -788,11 +822,12 @@ const CheckoutView = () => {
         customerAddress: form.address,
         items: cart.map(i => ({ productId: i.product.id, name: i.product.name, price: i.product.finalPrice, quantity: i.quantity })),
         totalAmount: total,
-        status: 'en attente',
+        status: 'paiement à vérifier',
+        paymentProof: form.paymentProof,
         createdAt: new Date().toISOString()
       });
       clearCart();
-      toast.success("Commande confirmée !");
+      toast.success("Commande envoyée ! Nous vérifions votre paiement.");
       navigate('/');
     } catch (error) {
       console.error(error);
@@ -807,52 +842,136 @@ const CheckoutView = () => {
   return (
     <div className="max-w-2xl mx-auto px-4 py-12">
       <div className="bg-white p-8 rounded-[2rem] shadow-2xl border border-gray-100">
-        <h1 className="text-3xl font-black mb-8">Finaliser ma commande</h1>
-        <form onSubmit={handleSubmit} className="space-y-6">
-          <div>
-            <label className="block text-sm font-bold text-gray-700 mb-2 uppercase tracking-wider">Nom complet</label>
-            <input
-              type="text"
-              required
-              className="w-full bg-gray-50 border-2 border-transparent focus:border-violet-500 focus:bg-white rounded-xl px-4 py-4 outline-none transition-all text-lg"
-              value={form.name}
-              onChange={e => setForm({ ...form, name: e.target.value })}
-            />
+        <div className="flex items-center gap-4 mb-8">
+          <div className={cn("w-10 h-10 rounded-full flex items-center justify-center font-black", step === 'info' ? "bg-violet-600 text-white" : "bg-green-100 text-green-600")}>
+            {step === 'info' ? '1' : '✓'}
           </div>
-          <div>
-            <label className="block text-sm font-bold text-gray-700 mb-2 uppercase tracking-wider">Téléphone</label>
-            <input
-              type="tel"
-              required
-              placeholder="034 XX XXX XX"
-              className="w-full bg-gray-50 border-2 border-transparent focus:border-violet-500 focus:bg-white rounded-xl px-4 py-4 outline-none transition-all text-lg"
-              value={form.phone}
-              onChange={e => setForm({ ...form, phone: e.target.value })}
-            />
+          <div className="h-1 flex-1 bg-gray-100 rounded-full overflow-hidden">
+            <div className={cn("h-full bg-violet-600 transition-all duration-500", step === 'payment' ? "w-full" : "w-0")} />
           </div>
-          <div>
-            <label className="block text-sm font-bold text-gray-700 mb-2 uppercase tracking-wider">Adresse de livraison</label>
-            <textarea
-              required
-              rows={3}
-              className="w-full bg-gray-50 border-2 border-transparent focus:border-violet-500 focus:bg-white rounded-xl px-4 py-4 outline-none transition-all text-lg"
-              value={form.address}
-              onChange={e => setForm({ ...form, address: e.target.value })}
-            />
+          <div className={cn("w-10 h-10 rounded-full flex items-center justify-center font-black", step === 'payment' ? "bg-violet-600 text-white" : "bg-gray-100 text-gray-400")}>
+            2
           </div>
-          <div className="pt-6 border-t border-gray-100">
-            <div className="flex justify-between items-center mb-6">
-              <span className="text-gray-500 font-bold">Total à payer</span>
-              <span className="text-3xl font-black text-brand-violet">{total.toLocaleString()} Ar</span>
+        </div>
+
+        {step === 'info' ? (
+          <>
+            <h1 className="text-3xl font-black mb-8">Informations de livraison</h1>
+            <form onSubmit={handleNextStep} className="space-y-6">
+              <div>
+                <label className="block text-sm font-bold text-gray-700 mb-2 uppercase tracking-wider">Nom complet</label>
+                <input
+                  type="text"
+                  required
+                  className="w-full bg-gray-50 border-2 border-transparent focus:border-violet-500 focus:bg-white rounded-xl px-4 py-4 outline-none transition-all text-lg"
+                  value={form.name}
+                  onChange={e => setForm({ ...form, name: e.target.value })}
+                />
+              </div>
+              <div>
+                <label className="block text-sm font-bold text-gray-700 mb-2 uppercase tracking-wider">Téléphone</label>
+                <input
+                  type="tel"
+                  required
+                  placeholder="034 XX XXX XX"
+                  className="w-full bg-gray-50 border-2 border-transparent focus:border-violet-500 focus:bg-white rounded-xl px-4 py-4 outline-none transition-all text-lg"
+                  value={form.phone}
+                  onChange={e => setForm({ ...form, phone: e.target.value })}
+                />
+              </div>
+              <div>
+                <label className="block text-sm font-bold text-gray-700 mb-2 uppercase tracking-wider">Adresse de livraison</label>
+                <textarea
+                  required
+                  rows={3}
+                  className="w-full bg-gray-50 border-2 border-transparent focus:border-violet-500 focus:bg-white rounded-xl px-4 py-4 outline-none transition-all text-lg"
+                  value={form.address}
+                  onChange={e => setForm({ ...form, address: e.target.value })}
+                />
+              </div>
+              <div className="pt-6 border-t border-gray-100">
+                <div className="flex justify-between items-center mb-6">
+                  <span className="text-gray-500 font-bold">Total</span>
+                  <span className="text-3xl font-black text-brand-violet">{total.toLocaleString()} Ar</span>
+                </div>
+                <button
+                  className="w-full bg-brand-gradient text-white py-5 rounded-2xl font-black text-xl hover:opacity-90 transition-all shadow-xl"
+                >
+                  Passer au paiement
+                </button>
+              </div>
+            </form>
+          </>
+        ) : (
+          <div className="space-y-8">
+            <h1 className="text-3xl font-black">Paiement Mobile Money</h1>
+            
+            <div className="bg-violet-50 p-6 rounded-3xl border-2 border-violet-100 space-y-4">
+              <p className="text-gray-700 leading-relaxed">
+                Pour valider votre commande, veuillez effectuer un transfert de <span className="font-black text-violet-700">{total.toLocaleString()} Ar</span> vers le numéro suivant :
+              </p>
+              
+              <div className="bg-white p-6 rounded-2xl shadow-sm border border-violet-200">
+                <div className="flex justify-between items-center mb-2">
+                  <span className="text-gray-500 text-sm font-bold uppercase">Numéro</span>
+                  <span className="text-2xl font-black text-gray-900 tracking-tighter">038 78 677 07</span>
+                </div>
+                <div className="flex justify-between items-center">
+                  <span className="text-gray-500 text-sm font-bold uppercase">Nom</span>
+                  <span className="text-lg font-bold text-gray-900">Jocelin Noel</span>
+                </div>
+              </div>
+
+              <p className="text-xs text-violet-500 font-medium italic">
+                * Une fois le transfert effectué, veuillez saisir la référence de la transaction ci-dessous.
+              </p>
             </div>
-            <button
-              disabled={loading}
-              className="w-full bg-brand-gradient text-white py-5 rounded-2xl font-black text-xl hover:opacity-90 transition-all shadow-xl disabled:opacity-50"
-            >
-              {loading ? "Traitement..." : "Confirmer ma commande"}
-            </button>
+
+            <div className="bg-red-50 p-4 rounded-2xl border border-red-100">
+              <p className="text-xs text-red-600 font-bold leading-tight">
+                ⚠️ ATTENTION : Toute fausse déclaration de paiement entraînera l'annulation immédiate de votre commande et pourra restreindre votre accès futur à la plateforme.
+              </p>
+            </div>
+
+            <div className="space-y-4">
+              <label className="block text-sm font-bold text-gray-700 uppercase tracking-wider">Référence de transaction (Optionnel)</label>
+              <input
+                type="text"
+                placeholder="Ex: Ref 123456789"
+                className="w-full bg-gray-50 border-2 border-transparent focus:border-violet-500 focus:bg-white rounded-xl px-4 py-4 outline-none transition-all text-lg"
+                value={form.paymentProof}
+                onChange={e => setForm({ ...form, paymentProof: e.target.value })}
+              />
+            </div>
+
+            <label className="flex items-start gap-3 cursor-pointer group">
+              <input 
+                type="checkbox" 
+                className="mt-1 w-5 h-5 rounded border-2 border-gray-300 text-violet-600 focus:ring-violet-500"
+                required
+              />
+              <span className="text-sm text-gray-600 font-medium group-hover:text-gray-900 transition-colors">
+                Je confirme avoir effectué le transfert de <span className="font-bold text-violet-600">{total.toLocaleString()} Ar</span> vers le numéro indiqué.
+              </span>
+            </label>
+
+            <div className="flex gap-4 pt-6">
+              <button
+                onClick={() => setStep('info')}
+                className="flex-1 bg-gray-100 text-gray-600 py-5 rounded-2xl font-black text-xl hover:bg-gray-200 transition-all"
+              >
+                Retour
+              </button>
+              <button
+                onClick={handleSubmit}
+                disabled={loading}
+                className="flex-[2] bg-brand-gradient text-white py-5 rounded-2xl font-black text-xl hover:opacity-90 transition-all shadow-xl disabled:opacity-50"
+              >
+                {loading ? "Traitement..." : "J'ai payé"}
+              </button>
+            </div>
           </div>
-        </form>
+        )}
       </div>
     </div>
   );
@@ -898,9 +1017,14 @@ const AdminDashboard = () => {
           </button>
           <button
             onClick={() => setView('orders')}
-            className={cn("px-6 py-2 rounded-xl font-bold transition-all", view === 'orders' ? "bg-violet-600 text-white shadow-md" : "text-gray-500 hover:text-violet-600")}
+            className={cn("px-6 py-2 rounded-xl font-bold transition-all flex items-center gap-2", view === 'orders' ? "bg-violet-600 text-white shadow-md" : "text-gray-500 hover:text-violet-600")}
           >
             Commandes
+            {orders.filter(o => o.status === 'paiement à vérifier').length > 0 && (
+              <span className="bg-orange-500 text-white text-[10px] px-2 py-0.5 rounded-full animate-bounce">
+                {orders.filter(o => o.status === 'paiement à vérifier').length}
+              </span>
+            )}
           </button>
         </div>
       </div>
@@ -991,15 +1115,50 @@ const AdminDashboard = () => {
                     }}
                     className={cn(
                       "px-4 py-2 rounded-xl font-bold text-sm border-2 outline-none",
-                      o.status === 'livré' ? "bg-green-50 border-green-200 text-green-700" : "bg-violet-50 border-violet-200 text-violet-700"
+                      o.status === 'livré' ? "bg-green-50 border-green-200 text-green-700" : 
+                      o.status === 'paiement à vérifier' ? "bg-orange-50 border-orange-200 text-orange-700 animate-pulse" :
+                      o.status === 'paiement rejeté' ? "bg-red-50 border-red-200 text-red-700" :
+                      "bg-violet-50 border-violet-200 text-violet-700"
                     )}
                   >
-                    <option value="en attente">En attente</option>
+                    <option value="paiement à vérifier">Paiement à vérifier</option>
+                    <option value="paiement rejeté">Paiement rejeté</option>
+                    <option value="en attente">En attente (Confirmé)</option>
                     <option value="commandé en Chine">Commandé en Chine</option>
                     <option value="en livraison">En livraison</option>
                     <option value="livré">Livré</option>
                   </select>
                 </div>
+                {o.paymentProof && (
+                  <div className="mb-4 p-3 bg-orange-50 border border-orange-100 rounded-xl text-sm">
+                    <span className="font-bold text-orange-700">Preuve de paiement :</span> {o.paymentProof}
+                  </div>
+                )}
+                
+                {o.status === 'paiement à vérifier' && (
+                  <div className="mb-4 flex gap-2">
+                    <button
+                      onClick={async () => {
+                        await updateDoc(doc(db, 'orders', o.id), { status: 'en attente' });
+                        toast.success("Paiement validé !");
+                      }}
+                      className="flex-1 bg-green-600 text-white py-2 rounded-xl font-bold text-sm hover:bg-green-700 transition-all"
+                    >
+                      Valider le paiement
+                    </button>
+                    <button
+                      onClick={async () => {
+                        if (confirm("Voulez-vous vraiment rejeter ce paiement ?")) {
+                          await updateDoc(doc(db, 'orders', o.id), { status: 'paiement rejeté' });
+                          toast.error("Paiement rejeté");
+                        }
+                      }}
+                      className="flex-1 bg-red-100 text-red-600 py-2 rounded-xl font-bold text-sm hover:bg-red-200 transition-all"
+                    >
+                      Rejeter
+                    </button>
+                  </div>
+                )}
                 <div className="bg-gray-50 rounded-xl p-4 space-y-2">
                   {o.items.map((item, idx) => (
                     <div key={idx} className="flex justify-between text-sm">
@@ -1061,6 +1220,7 @@ const AddProductForm = ({ onSuccess, product }: { onSuccess: () => void, product
     name: product?.name || '',
     description: product?.description || '',
     imageUrl: product?.imageUrl || '',
+    images: product?.images || [] as string[],
     sourceUrl: product?.sourceUrl || '',
     category: product?.category || '📱 Électronique',
     origin: (product?.origin || 'Chine') as 'Chine' | 'Madagascar' | 'Europe',
@@ -1077,32 +1237,13 @@ const AddProductForm = ({ onSuccess, product }: { onSuccess: () => void, product
 
     setAiLoading(true);
     try {
+      const ai = getGenAI();
       const input = aiInput || form.sourceUrl;
       const isUrl = input.startsWith('http');
 
-      const model = getGenAI().getGenerativeModel({ 
-        model: "gemini-2.0-flash",
-        generationConfig: {
-          responseMimeType: "application/json",
-          responseSchema: {
-            type: SchemaType.OBJECT,
-            properties: {
-              name: { type: SchemaType.STRING },
-              description: { type: SchemaType.STRING },
-              category: { type: SchemaType.STRING },
-              purchasePrice: { type: SchemaType.NUMBER }
-            },
-            required: ["name", "description", "category"]
-          }
-        },
-        tools: [{ googleSearch: {} }] as any
-      });
-
-      const response = await model.generateContent({
-        contents: [{
-          role: 'user',
-          parts: [{
-            text: `Tu es un expert en e-commerce. Analyse les données suivantes et extrait les informations du produit en JSON.
+      const response = await ai.models.generateContent({
+        model: "gemini-3-flash-preview",
+        contents: `Tu es un expert en e-commerce. Analyse les données suivantes et extrait les informations du produit en JSON.
         
         ${isUrl ? `IMPORTANT: L'entrée est une URL (${input}). Utilise ton outil de recherche Google Search pour trouver les détails réels de ce produit sur le site marchand (nom, prix, description, catégorie).` : `Entrée: ${input}`}
         
@@ -1115,13 +1256,28 @@ const AddProductForm = ({ onSuccess, product }: { onSuccess: () => void, product
         - "🚗 Accessoires Auto"
         - "📦 Autre"
 
-        Format JSON attendu.`
-          }]
-        }]
+        Format JSON attendu.`,
+        config: {
+          responseMimeType: "application/json",
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              name: { type: Type.STRING },
+              description: { type: Type.STRING },
+              category: { type: Type.STRING },
+              purchasePrice: { type: Type.NUMBER }
+            },
+            required: ["name", "description", "category"]
+          },
+          tools: [{ googleSearch: {} }]
+        }
       });
 
+      if (!response.text) {
+        throw new Error("L'IA n'a pas renvoyé de texte.");
+      }
 
-      const data = JSON.parse(response.response.text());
+      const data = JSON.parse(response.text.trim());
       setForm(prev => ({
         ...prev,
         name: data.name || prev.name,
@@ -1221,8 +1377,12 @@ const AddProductForm = ({ onSuccess, product }: { onSuccess: () => void, product
           <input type="text" required className="w-full bg-gray-50 border-2 border-transparent focus:border-violet-500 rounded-xl px-4 py-3 outline-none" value={form.name} onChange={e => setForm({ ...form, name: e.target.value })} />
         </div>
         <div className="col-span-2">
-          <label className="block text-xs font-bold text-gray-400 uppercase mb-1">URL Image</label>
+          <label className="block text-xs font-bold text-gray-400 uppercase mb-1">URL Image Principale</label>
           <input type="url" required className="w-full bg-gray-50 border-2 border-transparent focus:border-violet-500 rounded-xl px-4 py-3 outline-none" value={form.imageUrl} onChange={e => setForm({ ...form, imageUrl: e.target.value })} />
+        </div>
+        <div className="col-span-2">
+          <label className="block text-xs font-bold text-gray-400 uppercase mb-1">Images Additionnelles (URLs séparées par des virgules)</label>
+          <textarea rows={2} placeholder="https://image1.jpg, https://image2.jpg..." className="w-full bg-gray-50 border-2 border-transparent focus:border-violet-500 rounded-xl px-4 py-3 outline-none" value={form.images.join(', ')} onChange={e => setForm({ ...form, images: e.target.value.split(',').map(s => s.trim()).filter(s => s !== '') })} />
         </div>
         <div className="col-span-2">
           <label className="block text-xs font-bold text-gray-400 uppercase mb-1">URL Source (Alibaba, Taobao, etc.)</label>
