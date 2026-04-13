@@ -1242,8 +1242,11 @@ const AddProductForm = ({ onSuccess, product }: { onSuccess: () => void, product
       const isUrl = input.startsWith('http');
 
       const response = await ai.models.generateContent({
-        model: "gemini-3-flash-preview",
-        contents: `Tu es un expert en e-commerce. Analyse les données suivantes et extrait les informations du produit en JSON.
+        model: "gemini-flash-latest",
+        contents: [{
+          role: 'user',
+          parts: [{
+            text: `Tu es un expert en e-commerce. Analyse les données suivantes et extrait les informations du produit en JSON.
         
         ${isUrl ? `IMPORTANT: L'entrée est une URL (${input}). Utilise ton outil de recherche Google Search pour trouver les détails réels de ce produit sur le site marchand (nom, prix, description, catégorie).` : `Entrée: ${input}`}
         
@@ -1256,7 +1259,9 @@ const AddProductForm = ({ onSuccess, product }: { onSuccess: () => void, product
         - "🚗 Accessoires Auto"
         - "📦 Autre"
 
-        Format JSON attendu.`,
+        Format JSON attendu.`
+          }]
+        }],
         config: {
           responseMimeType: "application/json",
           responseSchema: {
@@ -1274,7 +1279,7 @@ const AddProductForm = ({ onSuccess, product }: { onSuccess: () => void, product
       });
 
       if (!response.text) {
-        throw new Error("L'IA n'a pas renvoyé de texte.");
+        throw new Error("L'IA n'a pas renvoyé de texte. Vérifiez si le contenu est bloqué ou si l'URL est accessible.");
       }
 
       const data = JSON.parse(response.text.trim());
@@ -1286,9 +1291,10 @@ const AddProductForm = ({ onSuccess, product }: { onSuccess: () => void, product
         purchasePrice: data.purchasePrice || prev.purchasePrice
       }));
       toast.success("Formulaire rempli par l'IA !");
-    } catch (error) {
-      console.error(error);
-      toast.error("L'IA n'a pas pu analyser ces données");
+    } catch (error: any) {
+      console.error("Erreur IA:", error);
+      const message = error?.message || "Erreur inconnue";
+      toast.error(`L'IA n'a pas pu analyser ces données : ${message.substring(0, 100)}`);
     } finally {
       setAiLoading(false);
     }
